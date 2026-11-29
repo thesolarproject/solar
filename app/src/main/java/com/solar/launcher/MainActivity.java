@@ -13424,29 +13424,50 @@ public class MainActivity extends Activity {
         changeScreen(state);
     }
 
+    /**
+     * 2026-11-29 — Bluetooth hand-off, now the same route Y2-Rockbox Beta V2 qualifies.
+     * Layman: open Android's own Bluetooth screen (pair, connect, forget) instead of a Solar
+     * copy of it — exactly what Rockbox's Settings > Bluetooth does on this hardware.
+     * Tech: three rungs, first that works wins — (1) plain {@code ACTION_BLUETOOTH_SETTINGS}
+     * Intent, (2) root {@code am start} (Rockbox's {@code bluetooth_settings_func()} command,
+     * survives a pm-disabled/unexported Settings), (3) Solar's own BT screen so the row never
+     * dead-ends. Was: Intent plus WIRELESS_SETTINGS consolation and a failure toast.
+     * Reversal: delete the am/STATE_BLUETOOTH rungs.
+     */
     private void openAndroidBluetoothSettings() {
         // 2026-08-05 — Y1/Y2 ROMs ship com.android.settings disabled (kiosk) or a lab session
-        // pm-disables it, so Settings.ACTION_BLUETOOTH_SETTINGS can never resolve and the
-        // experiment-off path dead-ends. Solar has root on Y1/Y2 — re-enable before firing.
+        // pm-disables it, so Settings.ACTION_BLUETOOTH_SETTINGS can never resolve.
+        // Solar has root on Y1/Y2 — re-enable before firing.
         // Reversal: drop ensureAndroidSettingsEnabled(); stock resolvable Settings only.
         ensureAndroidSettingsEnabled();
+        isIntentionalFocusLoss = true;
+        beginExternalInputHandoff();
         Intent intent = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         try {
-            isIntentionalFocusLoss = true;
-            beginExternalInputHandoff();
             startActivity(intent);
+            return;
         } catch (Exception first) {
-            try {
-                Intent fallback = new Intent(Settings.ACTION_WIRELESS_SETTINGS);
-                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(fallback);
-            } catch (Exception second) {
-                isIntentionalFocusLoss = false;
-                endExternalInputHandoff();
-                Toast.makeText(this, getString(R.string.apps_launch_failed), Toast.LENGTH_SHORT).show();
-            }
+            // No resolvable Bluetooth activity — try the Rockbox shell route below.
         }
+        // 2026-11-29 — Rockbox route: the exact shell command rockbox-y1 runs from its
+        // Settings menu (apps/menus/main_menu.c: bluetooth_settings_func). Running it through
+        // root gets past a disabled/aliased Settings entry that blocks the Intent above.
+        if (RootShell.run("am start -a android.settings.BLUETOOTH_SETTINGS")) {
+            return;
+        }
+        try {
+            Intent fallback = new Intent(Settings.ACTION_WIRELESS_SETTINGS);
+            fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(fallback);
+            return;
+        } catch (Exception second) {
+            // Stock Settings genuinely absent — fall through to Solar's own screen.
+        }
+        // Last resort: Solar's in-app Bluetooth list (power toggle + paired/discovered devices).
+        isIntentionalFocusLoss = false;
+        endExternalInputHandoff();
+        openScreenWithReturn(STATE_BLUETOOTH);
     }
 
     /**
@@ -37112,16 +37133,18 @@ if (OverlayKeyGate.isOverlayNavigationKey(code) || Y1InputKeys.isBackKey(code)) 
             containerSettingsItems.addView(btnServerMenu);
         }
 
+        // 2026-11-29 — Settings > Connections > Bluetooth now always opens Android Bluetooth
+        // Settings, the route Y2-Rockbox Beta V2 proved for pairing / A2DP / controls /
+        // disconnect / reconnect. Layman: the row shows the system Bluetooth screen Rockbox
+        // shows, not Solar's look-alike list. Tech: openAndroidBluetoothSettings() falls back
+        // to root `am start`, then to STATE_BLUETOOTH, so it never dead-ends.
+        // Was: BluetoothExperiment ? STATE_BLUETOOTH : Android settings. Reversal: that branch.
         LinearLayout btnBtMenu = createSettingsRow(RowKeys.BLUETOOTH_SETUP, R.string.settings_bluetooth_setup, true);
         btnBtMenu.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (BluetoothExperiment.isEnabled(prefs)) {
-                    openScreenWithReturn(STATE_BLUETOOTH);
-                } else {
-                    openAndroidBluetoothSettings();
-                }
                 clickFeedback();
+                openAndroidBluetoothSettings();
             }
         });
         containerSettingsItems.addView(btnBtMenu);
