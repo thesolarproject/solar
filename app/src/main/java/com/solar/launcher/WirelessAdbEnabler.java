@@ -89,7 +89,7 @@ public final class WirelessAdbEnabler {
     }
 
     private static boolean canRunSu() {
-        for (String su : new String[] {"/system/xbin/su", "su"}) {
+        for (String su : SuPaths.available()) {
             Process p = null;
             try {
                 p = Runtime.getRuntime().exec(new String[] { su, "-c", "id" });
@@ -104,7 +104,7 @@ public final class WirelessAdbEnabler {
 
     private static boolean runSu(String command) {
         if (command == null || command.trim().isEmpty()) return false;
-        for (String su : new String[] {"/system/xbin/su", "su"}) {
+        for (String su : SuPaths.available()) {
             Process process = null;
             try {
                 process = Runtime.getRuntime().exec(new String[] { su, "-c", "sh -c '" + command.replace("'", "'\\''") + "'" });

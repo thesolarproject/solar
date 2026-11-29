@@ -1431,7 +1431,7 @@ public final class GlobalContextOverlayService extends Service {
         new Thread(new Runnable() {
             @Override
             public void run() {
-                String[] sus = new String[] {"/system/xbin/su", "/system/bin/su", "su"};
+                String[] sus = SuPaths.available();
                 for (int i = 0; i < sus.length; i++) {
                     try {
                         Process p = Runtime.getRuntime().exec(new String[] {sus[i], "-c", cmd});

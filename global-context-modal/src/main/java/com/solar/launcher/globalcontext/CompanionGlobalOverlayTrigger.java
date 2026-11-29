@@ -21,7 +21,6 @@ public final class CompanionGlobalOverlayTrigger {
     private static final String COMPANION_APK_SYS = "/system/app/SolarGlobalContextModal.apk";
     private static final String DAEMON_MAIN = "com.solar.launcher.globalcontext.CompanionRootInputDaemon";
     private static final String SOLAR_DAEMON_FALLBACK = "com.solar.launcher.GlobalOverlayTriggerMain";
-    private static final String[] SU_PATHS = {"/system/xbin/su", "/system/bin/su", "su"};
     private static volatile boolean started;
 
     private CompanionGlobalOverlayTrigger() {}
@@ -72,7 +71,7 @@ public final class CompanionGlobalOverlayTrigger {
             started = false;
             return;
         }
-        for (String suPath : SU_PATHS) {
+        for (String suPath : SuPaths.available()) {
             if (tryBoot(suPath, companionApk, solarApk)) return;
         }
         Log.w(TAG, "daemon boot failed — root tier-3 inactive");

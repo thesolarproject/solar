@@ -334,7 +334,7 @@ final class BluetoothAudioRepair {
     }
 
     private static boolean runSuCommandSilently(String command) {
-        for (String su : new String[] {"/system/xbin/su", "su"}) {
+        for (String su : SuPaths.available()) {
             DataOutputStream os = null;
             Process process = null;
             try {

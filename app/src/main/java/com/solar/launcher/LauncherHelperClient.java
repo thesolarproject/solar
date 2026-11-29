@@ -42,10 +42,13 @@ public final class LauncherHelperClient {
                     HomeTargetPolicy.HELPER_PKG,
                     "com.solar.launcher.homehelper.LauncherEnforcerService"));
         } catch (Exception ignored) {}
-        try {
-            Runtime.getRuntime().exec(new String[] {
-                    "su", "-c", "sh /system/etc/solar/solar-platform-daemon.sh &"
-            });
-        } catch (Exception ignored) {}
+        for (String su : SuPaths.available()) {
+            try {
+                Runtime.getRuntime().exec(new String[] {
+                        su, "-c", "sh /system/etc/solar/solar-platform-daemon.sh &"
+                });
+                return;
+            } catch (Exception ignored) {}
+        }
     }
 }

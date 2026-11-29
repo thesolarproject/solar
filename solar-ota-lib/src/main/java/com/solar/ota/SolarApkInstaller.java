@@ -16,7 +16,6 @@ import java.io.InputStreamReader;
  */
 public final class SolarApkInstaller {
     public static final String SYSTEM_APK_PATH = "/system/app/com.solar.launcher.apk";
-    private static final String[] SU_PATHS = {"/system/xbin/su", "/system/bin/su", "su"};
 
     private SolarApkInstaller() {}
 
@@ -84,7 +83,7 @@ public final class SolarApkInstaller {
 
     private static boolean runSu(String command) {
         if (command == null || command.isEmpty()) return false;
-        for (String su : SU_PATHS) {
+        for (String su : SuPaths.available()) {
             Process proc = null;
             try {
                 proc = Runtime.getRuntime().exec(new String[] {su, "-c", command});

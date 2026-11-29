@@ -104,7 +104,7 @@ public final class MicroSdFormatTool {
     }
 
     public static boolean canRunSu() {
-        for (String su : new String[] {"/system/xbin/su", "su"}) {
+        for (String su : SuPaths.available()) {
             Process p = null;
             try {
                 p = Runtime.getRuntime().exec(new String[] {su, "-c", "id"});
@@ -181,7 +181,7 @@ public final class MicroSdFormatTool {
     }
 
     private static String runSuCapture(String command) {
-        for (String su : new String[] {"/system/xbin/su", "su"}) {
+        for (String su : SuPaths.available()) {
             Process process = null;
             java.io.InputStream in = null;
             try {

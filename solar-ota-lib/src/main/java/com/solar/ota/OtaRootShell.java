@@ -10,7 +10,6 @@ import java.io.InputStreamReader;
  * Technical: tries /system/xbin/su paths; mirrors SolarApkInstaller.runSu.
  */
 final class OtaRootShell {
-    private static final String[] SU_PATHS = {"/system/xbin/su", "/system/bin/su", "su"};
     private static volatile boolean locationPinned;
 
     private OtaRootShell() {}
@@ -21,7 +20,7 @@ final class OtaRootShell {
 
     static boolean run(String command) {
         if (command == null || command.isEmpty()) return false;
-        for (String su : SU_PATHS) {
+        for (String su : SuPaths.available()) {
             Process proc = null;
             try {
                 proc = Runtime.getRuntime().exec(new String[] {su, "-c", command});
@@ -37,7 +36,7 @@ final class OtaRootShell {
 
     static String runCapture(String command) {
         if (command == null || command.isEmpty()) return null;
-        for (String su : SU_PATHS) {
+        for (String su : SuPaths.available()) {
             Process proc = null;
             try {
                 proc = Runtime.getRuntime().exec(new String[] {su, "-c", command});

@@ -271,7 +271,7 @@ public final class AvrcpTrackInfoWriter {
     }
 
     private static boolean runSu(String command) {
-        for (String su : new String[] {"/system/xbin/su", "su"}) {
+        for (String su : SuPaths.available()) {
             java.io.DataOutputStream os = null;
             Process process = null;
             try {

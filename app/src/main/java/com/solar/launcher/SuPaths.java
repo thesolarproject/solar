@@ -11,10 +11,16 @@ import java.util.List;
  * fails the forked child calls {@code exit()}, which runs this process's native destructors
  * (e.g. libchromium_net joining a thread that does not exist in the child). The child then
  * hangs forever, holding memory. Installs without {@code /system/bin/su} hit this every time
- * a root command returned non-zero.
+ * a root command returned non-zero (y1-community/solar#90).
+ *
+ * <p>Every root call site must loop over {@link #available()}, never a hand-written list.
  */
 final class SuPaths {
-    private static final String[] CANDIDATES = {"/system/xbin/su", "/system/bin/su", "su"};
+    private static final String[] CANDIDATES = {
+            "/system/xbin/su", "/system/bin/su", "su",
+            // Other setuid layouts seen on stock/Y2 bases and root managers.
+            "/system/sbin/su", "/sbin/su", "/vendor/bin/su"
+    };
 
     private SuPaths() {}
 
