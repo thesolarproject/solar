@@ -89,8 +89,8 @@ android {
         minSdk 17
         targetSdk 35
         multiDexEnabled true
-        versionCode 3634982
-        versionName "20261129-0702"
+        versionCode 3635809
+        versionName "20261129-2049"
         buildConfigField "boolean", "FEATURE_OTA_UPDATE", "true"
         buildConfigField "String", "OTA_UPDATES_URL", "\"https://thesolarproject.github.io/solar-update/updates.xml\""
         def podcastIndexKey = project.findProperty("PODCAST_INDEX_API_KEY") ?: ""
