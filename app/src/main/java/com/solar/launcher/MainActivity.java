@@ -13499,7 +13499,7 @@ public class MainActivity extends Activity {
                 try {
                     org.json.JSONObject d = new org.json.JSONObject();
                     d.put("poweredOn", poweredOn);
-                    d.put("adapterOn", isBluetoothPowerOn());
+                    d.put("adapterOn", isBluetoothRadioOn());
                     DebugAgentLog.log(MainActivity.this, "MainActivity.powerOnBluetoothRadio",
                             "radio warmed before settings hand-off", "H-BT4", d);
                 } catch (Exception ignored) {}
@@ -13522,21 +13522,50 @@ public class MainActivity extends Activity {
      * Tech: {@code adapter.enable()} goes through {@code mManagerService}, which stays bound
      * even while the radio is off (unlike {@code mService}), so it works from this process;
      * then root {@code pm enable com.android.bluetooth} + {@code svc bluetooth enable} for a
-     * kiosk pm-disabled stack. Polls up to 6 s for STATE_ON. Blocking — call off the UI thread.
+     * kiosk pm-disabled stack. Then waits (up to 20 s, {@link #awaitBluetoothRadioOn}) for the
+     * stack to actually report STATE_ON. Blocking — call off the UI thread.
      * Reversal: delete; launch Settings and let its toggle bind the radio itself.
      */
     private boolean powerOnBluetoothRadio() {
         BluetoothAdapterCompat.repairIfPoisoned();
-        if (isBluetoothPowerOn()) return true;
+        // 2026-11-29 — Wait for STATE_ON, not isBluetoothPowerOn(). That helper counts both
+        // STATE_TURNING_ON and the global bluetooth_on flag as "on", and the root nudge below
+        // sets that flag — so the old loop returned true a tick after enable() and Settings was
+        // launched with the radio still coming up, i.e. exactly the poisoned start this warm-up
+        // exists to avoid (screen opens, ON does nothing). Only a live stack makes the next
+        // Settings process bind its adapter.
+        // Reversal: poll isBluetoothPowerOn() as before this date.
+        if (isBluetoothRadioOn()) return true;
         try {
             BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
             if (ba != null && !ba.isEnabled()) ba.enable();
         } catch (Exception ignored) {}
         RootShell.run("pm enable com.android.bluetooth; settings put global bluetooth_on 1; "
                 + "svc bluetooth enable");
-        for (int i = 0; i < 24; i++) {
+        return awaitBluetoothRadioOn(20);
+    }
+
+    /** True only when the stack reports STATE_ON — OFF and TURNING_ON both mean "not ready". */
+    private boolean isBluetoothRadioOn() {
+        try {
             BluetoothAdapterCompat.repairIfPoisoned();
-            if (isBluetoothPowerOn()) return true;
+            BluetoothAdapter ba = BluetoothAdapter.getDefaultAdapter();
+            return ba != null && ba.getState() == BluetoothAdapter.STATE_ON;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * 2026-11-29 — Blocking wait (off the UI thread) for a genuinely live radio.
+     * Layman: gives MTK's stack the seconds it needs before Settings is opened on top of it.
+     * Tech: 250 ms ticks, up to {@code seconds}; MTK KitKat advertises ON around 3–10 s.
+     * Reversal: delete; single isBluetoothPowerOn() check as before this date.
+     */
+    private boolean awaitBluetoothRadioOn(int seconds) {
+        final int ticks = Math.max(4, seconds * 4);
+        for (int i = 0; i < ticks; i++) {
+            if (isBluetoothRadioOn()) return true;
             try {
                 Thread.sleep(250);
             } catch (InterruptedException interrupted) {
@@ -13544,7 +13573,7 @@ public class MainActivity extends Activity {
                 break;
             }
         }
-        return isBluetoothPowerOn();
+        return isBluetoothRadioOn();
     }
 
     /**
