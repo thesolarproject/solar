@@ -1924,6 +1924,8 @@ public class MainActivity extends Activity {
     private static final long WIFI_CONFIGURED_CACHE_TTL_MS = 8_000L;
     private volatile List<WifiConfiguration> wifiConfiguredNetworksCache;
     private volatile long wifiConfiguredNetworksCacheAtMs;
+    /** Guard: cache-miss row paints must not spawn one scan thread per drawn row. */
+    private volatile boolean wifiScanCacheRefreshInFlight;
     private boolean btContextPendingDisable = false;
     private boolean btContextPendingEnable = false;
     private static final long NETWORK_RESCAN_INTERVAL_MS = 18_000L;
@@ -3356,16 +3358,25 @@ public class MainActivity extends Activity {
             } else if (WifiManager.SCAN_RESULTS_AVAILABLE_ACTION.equals(action)) {
                 WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
                 if (wm != null) {
-                    List<ScanResult> results = wm.getScanResults();
-                    if (!wifiConnectInProgress) {
-                        updateWifiUI(results);
-                    }
-                    if (themedContextMenu != null && themedContextMenu.isShowing()
-                            && shouldRefreshWifiContextUi() && !contextTierConfirmOpen
-                            && !wifiConnectInProgress) {
-                        collectWifiNetworksFromScan();
-                        scheduleContextWifiScanDebounce();
-                    }
+                    // the broadcast is just a doorbell. the actual getScanResults() call is a
+                    // binder trip into wpa_supplicant and on this chip it sits there for
+                    // SECONDS. so doorbell rings, worker fetches, UI gets handed the list.
+                    WifiConnector.loadScanResults(getApplicationContext(),
+                            new WifiConnector.ScanCallback() {
+                                @Override
+                                public void onResults(List<ScanResult> results) {
+                                    if (isFinishing()) return;
+                                    if (!wifiConnectInProgress) {
+                                        updateWifiUI(results);
+                                    }
+                                    if (themedContextMenu != null && themedContextMenu.isShowing()
+                                            && shouldRefreshWifiContextUi() && !contextTierConfirmOpen
+                                            && !wifiConnectInProgress) {
+                                        collectWifiNetworksFromScan();
+                                        scheduleContextWifiScanDebounce();
+                                    }
+                                }
+                            });
                 }
                 updateStatusBarTitle();
             }
@@ -4308,14 +4319,15 @@ public class MainActivity extends Activity {
             // system_server StackOverflowError in startHomeActivity recursion.
             // Heavy I/O stays on ThemeUiRefresh via scheduleDeferredColdStartWork (below).
             // Reversal: restore cacheActiveTheme + preferInternalCacheForActiveTheme here.
-            ThemeManager.ThemeEntry active = ThemeManager.getCurrentTheme();
-            String persistPath = ThemeManager.persistPathForTheme(active, this);
-            if (active != null && !active.folderPath.startsWith("asset://")) {
-                prefs.edit()
-                        .putString("app_theme_path", persistPath)
-                        .putInt("app_theme_index", ThemeManager.getCurrentThemeIndex())
-                        .apply();
-            }
+            //
+            // YO. YO YO YO. listen. do NOT write app_theme_path back from here, i am BEGGIN
+            // you. right now this list has exactly one theme in it and it is Aura, it is
+            // always Aura, the card has not even spun up yet my man. so you go "which theme
+            // is active" and the code goes "bro that's default" and then you STAMP "default"
+            // on the guy's prefs like a parking ticket. he reboots. bubbles gone. whole
+            // personality gone. he's at the counter yellin at me. SolarApplication does the
+            // real restore two seconds later and it just reads the mess you left behind.
+            // hands off the prefs. the prefs are not yours. leave 'em.
         } catch (Exception e) {}
         // #region agent log
         try {
@@ -19008,17 +19020,27 @@ if (OverlayKeyGate.isOverlayNavigationKey(code) || Y1InputKeys.isBackKey(code)) 
 
     @android.annotation.SuppressLint("MissingPermission")
     private void rebuildWifiScanCache() {
-        try {
-            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-            applyWifiScanCache(wm != null ? wm.getScanResults() : null);
-        } catch (Exception e) {
-            SolarLog.w("MainActivity", "rebuildWifiScanCache: " + e.getMessage());
-        }
+        // cache cold? everybody panic. no — fire ONE background fetch and bail. rows that
+        // miss the cache show a neutral value for a paint or two, then the scan lands and
+        // they get their little bars back. nobody's screen freezes, nobody's yellin.
+        if (wifiScanCacheRefreshInFlight) return;
+        wifiScanCacheRefreshInFlight = true;
+        WifiConnector.loadScanResults(getApplicationContext(), new WifiConnector.ScanCallback() {
+            @Override
+            public void onResults(List<ScanResult> results) {
+                wifiScanCacheRefreshInFlight = false;
+                if (!isFinishing()) applyWifiScanCache(results);
+            }
+        });
     }
 
     private void applyWifiScanCache(List<ScanResult> results) {
-        wifiScanCacheBySsid.clear();
-        if (results == null) return;
+        if (results == null) {
+            wifiScanCacheBySsid.clear();
+            return;
+        }
+        // merge, don't wipe — a fresh scan missing one AP should not blank its rssi/caps
+        // for the row that's still on screen. stale entries are harmless, they just sit there.
         for (ScanResult result : results) {
             if (result.SSID != null && !result.SSID.isEmpty()) {
                 wifiScanCacheBySsid.put(result.SSID, result);
@@ -19031,16 +19053,12 @@ if (OverlayKeyGate.isOverlayNavigationKey(code) || Y1InputKeys.isBackKey(code)) 
         if (ssid == null || ssid.isEmpty()) return -100;
         ScanResult cached = wifiScanCacheBySsid.get(ssid);
         if (cached != null) return cached.level;
+        // no synchronous getScanResults here. that was the freeze. kick a fetch, show -100,
+        // and if we happen to be the connected network just read the live link instead.
+        rebuildWifiScanCache();
         try {
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-            if (wm == null) return -100;
-            java.util.List<ScanResult> results = wm.getScanResults();
-            if (results != null) {
-                for (ScanResult result : results) {
-                    if (ssid.equals(result.SSID)) return result.level;
-                }
-            }
-            if (isWifiSsidConnected(ssid)) {
+            if (wm != null && isWifiSsidConnected(ssid)) {
                 WifiInfo info = wm.getConnectionInfo();
                 if (info != null) return info.getRssi();
             }
@@ -19835,18 +19853,21 @@ if (OverlayKeyGate.isOverlayNavigationKey(code) || Y1InputKeys.isBackKey(code)) 
                             if (!btnToggle.hasFocus())
                                 ThemeManager.applyThemedTextStyle(tvRight, y1RowTextColorSelected(Y1_ROW_MENU));
                             // "Disconnecting…" + light log flush, then radio off.
+                            // setWifiEnabled does not return until the supplicant stops
+                            // arguin with itself. seconds! on the frame thread! so we hand it
+                            // to WifiConnector and go about our business like nothin happened.
                             SolarDiagnosticReporter.runBeforeWifiDisable(MainActivity.this, true,
                                     new Runnable() {
                                         @Override
                                         public void run() {
-                                            try {
-                                                wm.setWifiEnabled(false);
-                                            } catch (Exception ignored) {}
+                                            WifiConnector.setEnabled(MainActivity.this, false, null);
                                         }
                                     });
                         } else {
                             Toast.makeText(MainActivity.this, getString(R.string.toast_wifi_turning_on), Toast.LENGTH_SHORT).show();
-                            wm.setWifiEnabled(true);
+                            // radio goes up on a worker. UI just says "Wait..." and keeps
+                            // drawin. do not touch the binder on the paint thread. ever. i mean it.
+                            WifiConnector.setEnabled(MainActivity.this, true, null);
                             TextView tvRight = (TextView) btnToggle.getChildAt(1);
                             tvRight.setText("Wait...");
                             if (!btnToggle.hasFocus())
@@ -24952,8 +24973,12 @@ if (OverlayKeyGate.isOverlayNavigationKey(code) || Y1InputKeys.isBackKey(code)) 
         try {
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             if (wm == null || !wm.isWifiEnabled()) return;
-            List<ScanResult> results = wm.getScanResults();
-            if (results == null) return;
+            // read the warm cache, not the supplicant. the scan broadcast refills this on
+            // every sweep, so by the time a menu paints the list is already sittin here.
+            if (wifiScanCacheBySsid.isEmpty()) {
+                rebuildWifiScanCache();
+                return;
+            }
             WifiInfo wifiInfo = wm.getConnectionInfo();
             String connectedSSID = "";
             if (wifiInfo != null && wifiInfo.getSSID() != null) {
@@ -24963,7 +24988,7 @@ if (OverlayKeyGate.isOverlayNavigationKey(code) || Y1InputKeys.isBackKey(code)) 
                     String.CASE_INSENSITIVE_ORDER);
             java.util.TreeSet<String> scannedSet = new java.util.TreeSet<String>(
                     String.CASE_INSENSITIVE_ORDER);
-            for (ScanResult result : results) {
+            for (ScanResult result : wifiScanCacheBySsid.values()) {
                 if (result.SSID == null || result.SSID.isEmpty()
                         || WifiScanFilter.isHiddenSsid(result.SSID)) continue;
                 if (!connectedSSID.isEmpty() && result.SSID.equals(connectedSSID)) {
@@ -28875,16 +28900,9 @@ if (OverlayKeyGate.isOverlayNavigationKey(code) || Y1InputKeys.isBackKey(code)) 
         if (cached != null) {
             return cached.capabilities != null ? cached.capabilities : "";
         }
-        try {
-            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-            java.util.List<ScanResult> results = wm != null ? wm.getScanResults() : null;
-            if (results == null) return "";
-            for (ScanResult result : results) {
-                if (ssid.equals(result.SSID)) return result.capabilities != null ? result.capabilities : "";
-            }
-        } catch (Exception e) {
-            SolarLog.w("MainActivity", "wifiCapabilitiesForSsid: " + e.getMessage());
-        }
+        // used to reach into getScanResults() right here, mid-paint, per row. absolutely not.
+        // ask for a background refresh and shrug. the row will be right on the next pass.
+        rebuildWifiScanCache();
         return "";
     }
 
@@ -62264,7 +62282,11 @@ if (OverlayKeyGate.isOverlayNavigationKey(code) || Y1InputKeys.isBackKey(code)) 
                 String[] ids = SolarAutoTime.commonTimezoneIds();
                 int idx = SolarAutoTime.indexOfTimezone(SolarAutoTime.timezoneId(prefs));
                 int next = (idx + 1) % ids.length;
-                SolarAutoTime.setTimezoneId(prefs, ids[next]);
+                // same deal as Apply — the root shell is a whole errand. zone pref lands
+                // here so the preview updates, the setprop/broadcast go on a thread. otherwise
+                // one little zone click and the wheel is dead for two seconds, buddy's
+                // spinnin it like a slot machine wonderin why nothin moves.
+                SolarAutoTime.setTimezoneIdOffUiThread(prefs, ids[next]);
                 refreshSettingsPreview(RowKeys.DT_TIMEZONE);
                 refreshSettingsPreview(RowKeys.DT_OBSERVE_DST);
                 // Re-sync only if already online — never force Wi‑Fi for a zone click offline.
@@ -62283,7 +62305,8 @@ if (OverlayKeyGate.isOverlayNavigationKey(code) || Y1InputKeys.isBackKey(code)) 
             public void onClick(View v) {
                 clickFeedback();
                 boolean next = !SolarAutoTime.isObserveDst(prefs);
-                SolarAutoTime.setObserveDst(prefs, next);
+                // and DST too. same root shell. same frozen wheel. same guy yellin.
+                SolarAutoTime.setObserveDstOffUiThread(prefs, next);
                 refreshSettingsPreview(RowKeys.DT_OBSERVE_DST);
                 refreshSettingsPreview(RowKeys.DT_TIMEZONE);
             }
@@ -62364,36 +62387,51 @@ if (OverlayKeyGate.isOverlayNavigationKey(code) || Y1InputKeys.isBackKey(code)) 
                 // 2026-07-16 — Never Runtime.exec("su"): Y2 fails bare su → false "Root required".
                 // Convert wall clock in selected IANA zone (DST via Calendar/tzdata) → UTC epoch,
                 // then RootShell date -u / hwclock (same path as internet auto-time).
-                boolean ok = false;
-                try {
-                    ok = SolarAutoTime.applyLocalWallTime(prefs, dtYear, dtMonth, dtDay, dtHour, dtMinute);
-                    if (ok) {
-                        try {
-                            sendBroadcast(new Intent(Intent.ACTION_TIME_CHANGED));
-                        } catch (Exception ignored) {}
-                        Toast.makeText(MainActivity.this, getString(R.string.toast_time_applied),
-                                Toast.LENGTH_SHORT).show();
-                    } else {
-                        Toast.makeText(MainActivity.this, getString(R.string.toast_time_failed),
-                                Toast.LENGTH_SHORT).show();
-                    }
-                } catch (Exception e) {
-                    Toast.makeText(MainActivity.this, getString(R.string.toast_time_failed),
-                            Toast.LENGTH_SHORT).show();
-                }
-
-                lastSettingsFocusIndex = 20;
-                buildSettingsUI();
-
-                containerSettingsItems.postDelayed(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (containerSettingsItems != null && containerSettingsItems.getChildCount() > 0) {
-                            containerSettingsItems.getChildAt(containerSettingsItems.getChildCount() - 1)
-                                    .requestFocus();
-                        }
-                    }
-                }, 50);
+                //
+                // DUDE. DUDE. you cannot run su on the thread that draws the screen. it forks a
+                // shell, waits on it, maybe sleeps a second and a half lookin for daemonsu, then
+                // runs sync and hwclock and like four different date commands. that's not a click,
+                // that's a nap. whole device goes stiff, guy thinks he bricked it, starts holdin
+                // the power button. so: worker thread does the su, button is locked meanwhile,
+                // and the toast shows up when the shell finally comes back.
+                btnApply.setEnabled(false);
+                SolarAutoTime.applyLocalWallTimeOffUiThread(prefs,
+                        dtYear, dtMonth, dtDay, dtHour, dtMinute,
+                        new SolarAutoTime.ResultCallback() {
+                            @Override
+                            public void onComplete(boolean ok) {
+                                btnApply.setEnabled(true);
+                                if (isFinishing()) return;
+                                if (ok) {
+                                    try {
+                                        sendBroadcast(new Intent(Intent.ACTION_TIME_CHANGED));
+                                    } catch (Exception ignored) {}
+                                    Toast.makeText(MainActivity.this,
+                                            getString(R.string.toast_time_applied),
+                                            Toast.LENGTH_SHORT).show();
+                                } else {
+                                    Toast.makeText(MainActivity.this,
+                                            getString(R.string.toast_time_failed),
+                                            Toast.LENGTH_SHORT).show();
+                                }
+                                // he mighta bailed while the shell was chewin. don't yank him
+                                // out of whatever screen he's on now. that's rude.
+                                if (!SettingsScreens.DATETIME.equals(settingsSubScreenKey)) return;
+                                lastSettingsFocusIndex = 20;
+                                buildSettingsUI();
+                                containerSettingsItems.postDelayed(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (containerSettingsItems != null
+                                                && containerSettingsItems.getChildCount() > 0) {
+                                            containerSettingsItems.getChildAt(
+                                                    containerSettingsItems.getChildCount() - 1)
+                                                    .requestFocus();
+                                        }
+                                    }
+                                }, 50);
+                            }
+                        });
             }
         });
         containerSettingsItems.addView(btnApply);

@@ -35,7 +35,34 @@ public final class OverlayWifiTierHelper {
 
     private static final int MAX_SCANNED = 20;
 
+    /** Rows for the overlay list, delivered on the main thread. */
+    public interface RowsCallback {
+        void onRows(List<Row> rows);
+    }
+
     private OverlayWifiTierHelper() {}
+
+    /**
+     * UI-safe row builder: scan + row assembly on a worker, rows back on the main thread.
+     *
+     * <p>Layman: {@code getScanResults()} blocks the overlay's UI thread for seconds on the Y1.
+     * The modal tier used to call it inline, so opening the Wi-Fi chip froze the whole menu.
+     */
+    public static void buildRowsAsync(final Context ctx, final RowsCallback callback) {
+        if (ctx == null || callback == null) return;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<Row> rows = buildRows(ctx);
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+                    @Override
+                    public void run() {
+                        callback.onRows(rows);
+                    }
+                });
+            }
+        }, "OverlayWifiScanRows").start();
+    }
 
     @SuppressLint("MissingPermission")
     public static void requestScan(Context ctx) {
@@ -107,27 +134,35 @@ public final class OverlayWifiTierHelper {
     public static void connect(Context ctx, final String ssid, final Runnable onRefresh,
             final Runnable onPasswordHandoff) {
         if (ctx == null || ssid == null || ssid.isEmpty()) return;
-        final boolean open = isOpenNetwork(ctx, ssid);
         Toast.makeText(ctx, ctx.getString(R.string.toast_wifi_connecting, ssid), Toast.LENGTH_SHORT).show();
-        WifiConnector.connectFromMenu(ctx.getApplicationContext(), ssid, open, null,
-                new WifiConnector.MenuCallback() {
-                    @Override
-                    public void onNeedPassword() {
-                        if (onPasswordHandoff != null) {
-                            onPasswordHandoff.run();
-                        } else {
-                            Toast.makeText(ctx, ctx.getString(R.string.overlay_wifi_need_password),
-                                    Toast.LENGTH_LONG).show();
-                        }
-                    }
+        final Context app = ctx.getApplicationContext();
+        // deciding open-vs-locked needs one more getScanResults(). on the tap. on the UI thread.
+        // which is exactly the "I tapped my network and the player died" report. worker it is.
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final boolean open = isOpenNetwork(app, ssid);
+                WifiConnector.connectFromMenu(app, ssid, open, null,
+                        new WifiConnector.MenuCallback() {
+                            @Override
+                            public void onNeedPassword() {
+                                if (onPasswordHandoff != null) {
+                                    onPasswordHandoff.run();
+                                } else {
+                                    Toast.makeText(app, app.getString(R.string.overlay_wifi_need_password),
+                                            Toast.LENGTH_LONG).show();
+                                }
+                            }
 
-                    @Override
-                    public void onComplete(boolean success) {
-                        if (onRefresh != null) {
-                            onRefresh.run();
-                        }
-                    }
-                });
+                            @Override
+                            public void onComplete(boolean success) {
+                                if (onRefresh != null) {
+                                    onRefresh.run();
+                                }
+                            }
+                        });
+            }
+        }, "OverlayWifiConnect").start();
     }
 
     @SuppressLint("MissingPermission")

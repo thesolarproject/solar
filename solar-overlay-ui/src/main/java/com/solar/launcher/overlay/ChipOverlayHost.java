@@ -513,37 +513,79 @@ public final class ChipOverlayHost {
         menu.setQuickReturnIndex(QUICK_WIFI);
         final WifiManager wifi = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
         final boolean on = wifi != null && wifi.isWifiEnabled();
+        // paint the toggle + "Scanning..." RIGHT NOW so the chip feels instant, then go
+        // dig the scan list up on a worker. getScanResults() is a slow binder trip and
+        // this overlay runs on its own UI thread — freeze it and the whole quick menu dies.
         ArrayList<String> labels = new ArrayList<String>();
         ArrayList<String> states = new ArrayList<String>();
         labels.add(on ? str(R.string.context_wifi_off) : str(R.string.context_wifi_on));
         states.add(on ? str(R.string.context_wifi_connected) : "");
         if (on && wifi != null) {
-            try {
-                wifi.startScan();
-                List<ScanResult> scan = wifi.getScanResults();
-                if (scan != null) {
-                    int n = Math.min(8, scan.size());
-                    for (int i = 0; i < n; i++) {
-                        ScanResult r = scan.get(i);
-                        if (r == null || r.SSID == null || r.SSID.length() == 0) continue;
-                        labels.add(r.SSID);
-                        states.add("");
-                    }
-                }
-            } catch (Exception ignored) {
-                labels.add(str(R.string.context_wifi_scanning));
-                states.add("");
-            }
+            labels.add(str(R.string.context_wifi_scanning));
+            states.add("");
         }
-        final String[] lab = labels.toArray(new String[labels.size()]);
-        final String[] st = states.toArray(new String[states.size()]);
-        menu.replaceListContent(lab, null, null, st, new ChipContextMenu.Listener() {
+        paintWifiTier(labels.toArray(new String[labels.size()]),
+                states.toArray(new String[states.size()]), wifi, on);
+        if (!on || wifi == null) return;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final ArrayList<String> found = new ArrayList<String>();
+                try {
+                    wifi.startScan();
+                    List<ScanResult> scan = wifi.getScanResults();
+                    if (scan != null) {
+                        int n = Math.min(8, scan.size());
+                        for (int i = 0; i < n; i++) {
+                            ScanResult r = scan.get(i);
+                            if (r == null || r.SSID == null || r.SSID.length() == 0) continue;
+                            found.add(r.SSID);
+                        }
+                    }
+                } catch (Exception ignored) {
+                    // empty list just keeps the "Scanning..." row up there. no drama.
+                }
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        // user already bailed to another tier? don't stomp it.
+                        if (!networkTier) return;
+                        ArrayList<String> labels = new ArrayList<String>();
+                        ArrayList<String> states = new ArrayList<String>();
+                        labels.add(str(R.string.context_wifi_off));
+                        states.add(str(R.string.context_wifi_connected));
+                        if (found.isEmpty()) {
+                            labels.add(str(R.string.context_wifi_scanning));
+                            states.add("");
+                        } else {
+                            for (String ssid : found) {
+                                labels.add(ssid);
+                                states.add("");
+                            }
+                        }
+                        paintWifiTier(labels.toArray(new String[labels.size()]),
+                                states.toArray(new String[states.size()]), wifi, on);
+                    }
+                });
+            }
+        }, "ChipWifiScan").start();
+    }
+
+    /** Paint the Wi-Fi tier rows; toggle tap flips the radio on a worker, not on this thread. */
+    private void paintWifiTier(String[] labels, String[] states, final WifiManager wifi,
+            final boolean on) {
+        menu.replaceListContent(labels, null, null, states, new ChipContextMenu.Listener() {
             @Override
             public void onSelected(int index) {
                 if (index == 0 && wifi != null) {
-                    try {
-                        wifi.setWifiEnabled(!on);
-                    } catch (Exception ignored) {}
+                    new Thread(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                wifi.setWifiEnabled(!on);
+                            } catch (Exception ignored) {}
+                        }
+                    }, "ChipWifiToggle").start();
                     handler.postDelayed(new Runnable() {
                         @Override
                         public void run() {

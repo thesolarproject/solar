@@ -1654,8 +1654,24 @@ public final class OverlayModalHost {
         refreshOverlayWifiTier(true);
     }
 
-    private void refreshOverlayWifiTier(boolean resetFocus) {
-        final List<OverlayWifiTierHelper.Row> rows = OverlayWifiTierHelper.buildRows(context);
+    /** Bumped on every tier refresh so a slow scan can't repaint a tier the user left. */
+    private int overlayWifiTierGen;
+
+    private void refreshOverlayWifiTier(final boolean resetFocus) {
+        final int gen = ++overlayWifiTierGen;
+        // rows used to be built right here, which meant getScanResults() on the menu's own
+        // UI thread. that's the freeze. now a worker digs the list up and hands it back.
+        OverlayWifiTierHelper.buildRowsAsync(context, new OverlayWifiTierHelper.RowsCallback() {
+            @Override
+            public void onRows(List<OverlayWifiTierHelper.Row> rows) {
+                if (gen != overlayWifiTierGen) return;
+                if (!simpleNetworkTier) return;
+                applyOverlayWifiTier(rows, resetFocus);
+            }
+        });
+    }
+
+    private void applyOverlayWifiTier(List<OverlayWifiTierHelper.Row> rows, boolean resetFocus) {
         if (rows.isEmpty()) return;
         String[] labels = new String[rows.size()];
         String[] states = new String[rows.size()];
@@ -1677,7 +1693,17 @@ public final class OverlayModalHost {
                         OverlayWifiTierHelper.Row row = rows.get(index);
                         if (row.toggleRow) {
                             if (wifi != null) {
-                                wifi.setWifiEnabled(!wifiOn);
+                                // radio flips on a worker — setWifiEnabled waits on supplicant
+                                // and we are not about to park this menu on it.
+                                final boolean enable = !wifiOn;
+                                new Thread(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        try {
+                                            wifi.setWifiEnabled(enable);
+                                        } catch (Exception ignored) {}
+                                    }
+                                }, "OverlayWifiToggle").start();
                             }
                             dismissHandler.postDelayed(new Runnable() {
                                 @Override

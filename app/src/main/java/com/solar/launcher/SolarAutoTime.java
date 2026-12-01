@@ -3,6 +3,8 @@ package com.solar.launcher;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import com.solar.launcher.diag.SolarDiagFeatureLog;
 import com.solar.launcher.net.SolarHttp;
@@ -199,6 +201,76 @@ public final class SolarAutoTime {
         if (utcMs <= 0L) return false;
         applyEffectiveTimezoneRoot(prefs);
         return applyUtcEpochRoot(utcMs);
+    }
+
+    /** Result of an off-UI-thread clock/zone write; delivered on the main looper. */
+    public interface ResultCallback {
+        void onComplete(boolean ok);
+    }
+
+    /**
+     * Same job as {@link #applyLocalWallTime}, except the root shell runs on a worker.
+     *
+     * <p>Layman: su + hwclock + sync is a whole errand, not a button press. The Date &amp; Time
+     * Apply row used to run all of it on the frame thread and the device looked hung.
+     */
+    public static void applyLocalWallTimeOffUiThread(final SharedPreferences prefs,
+            final int year, final int month1to12, final int day, final int hour24,
+            final int minute, final ResultCallback callback) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                boolean ok = false;
+                try {
+                    ok = applyLocalWallTime(prefs, year, month1to12, day, hour24, minute);
+                } catch (Exception ignored) {
+                }
+                postResult(callback, ok);
+            }
+        }, "SolarSetWallTime").start();
+    }
+
+    /**
+     * Timezone row: pref lands immediately (preview reads it right after), root apply on a worker.
+     */
+    public static void setTimezoneIdOffUiThread(final SharedPreferences prefs, final String id) {
+        if (prefs == null || id == null || id.trim().isEmpty()) return;
+        final String zone = id.trim();
+        prefs.edit().putString(PREF_TIMEZONE_ID, zone).apply();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    applyEffectiveTimezoneRoot(prefs);
+                } catch (Exception ignored) {
+                }
+            }
+        }, "SolarTimezoneApply").start();
+    }
+
+    /** Observe-DST row: pref lands immediately, root zone re-apply on a worker. */
+    public static void setObserveDstOffUiThread(final SharedPreferences prefs, final boolean observe) {
+        if (prefs == null) return;
+        prefs.edit().putBoolean(PREF_OBSERVE_DST, observe).apply();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    applyEffectiveTimezoneRoot(prefs);
+                } catch (Exception ignored) {
+                }
+            }
+        }, "SolarDstApply").start();
+    }
+
+    private static void postResult(final ResultCallback callback, final boolean ok) {
+        if (callback == null) return;
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override
+            public void run() {
+                callback.onComplete(ok);
+            }
+        });
     }
 
     /**

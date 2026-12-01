@@ -1,6 +1,7 @@
 package com.solar.launcher;
 
 import android.content.Context;
+import android.net.wifi.ScanResult;
 import android.net.wifi.WifiConfiguration;
 import android.net.wifi.WifiManager;
 import android.os.Handler;
@@ -19,6 +20,11 @@ public final class WifiConnector {
 
     public interface Callback {
         void onComplete(boolean success);
+    }
+
+    /** Scan list callback; {@code results} is null when the radio/scan is unavailable. */
+    public interface ScanCallback {
+        void onResults(List<ScanResult> results);
     }
 
     /** Quick Controls / Settings row: saved lookup runs off the UI thread. */
@@ -161,6 +167,67 @@ public final class WifiConnector {
         }, "WifiForget").start();
     }
 
+    /**
+     * Power the radio on/off away from the caller's thread.
+     *
+     * <p>Layman: {@code WifiManager.setWifiEnabled} does not come back until the supplicant
+     * makes up its mind. On the Y1 that is seconds of frozen screen, so the toggle row used to
+     * look like it crashed the player.
+     */
+    public static void setEnabled(final Context context, final boolean on, final Callback callback) {
+        if (context == null) {
+            postResult(callback, false);
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                boolean ok = false;
+                try {
+                    WifiManager wm = wifiManager(context);
+                    if (wm != null) ok = wm.setWifiEnabled(on);
+                } catch (Exception e) {
+                    SolarLog.e(TAG, "setEnabled " + on, e);
+                    com.solar.launcher.diag.SolarDiagFeatureLog.warn("wifi",
+                            "set_enabled_exception on=" + on);
+                }
+                postResult(callback, ok);
+            }
+        }, "WifiSetEnabled").start();
+    }
+
+    /**
+     * {@link WifiManager#getScanResults()} on a worker; rows come back on the main thread.
+     *
+     * <p>Layman: the broadcast only says “results are ready”. Asking the framework for the list
+     * is another binder round-trip into wpa_supplicant and stalls a single-core Y1 for seconds.
+     */
+    public static void loadScanResults(final Context context, final ScanCallback callback) {
+        if (context == null) {
+            notifyScan(callback, null);
+            return;
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                List<ScanResult> results = null;
+                try {
+                    WifiManager wm = wifiManager(context);
+                    if (wm != null) results = wm.getScanResults();
+                } catch (Exception e) {
+                    SolarLog.w(TAG, "loadScanResults: " + e.getMessage());
+                }
+                final List<ScanResult> out = results;
+                new Handler(Looper.getMainLooper()).post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (callback != null) callback.onResults(out);
+                    }
+                });
+            }
+        }, "WifiScanResults").start();
+    }
+
     public static void cancelPending() {
         WORK_GEN.incrementAndGet();
     }
@@ -253,6 +320,10 @@ public final class WifiConnector {
 
     private static void notifyCallback(Callback callback, boolean ok) {
         if (callback != null) callback.onComplete(ok);
+    }
+
+    private static void notifyScan(ScanCallback callback, List<ScanResult> results) {
+        if (callback != null) callback.onResults(results);
     }
 
     static void selfCheck() {
